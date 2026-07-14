@@ -1,0 +1,6 @@
+{
+  "name": "فراهوش",
+  "description": "نرم‌افزار هوشمند تبدیل ویدیو و صدا به متن، ویرایشگر اسناد آفیس، پی‌دی‌اف و چت‌بات مینی هوش مصنوعی",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
