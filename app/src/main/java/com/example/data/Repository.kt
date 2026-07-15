@@ -110,8 +110,16 @@ class AppRepository(private val context: Context) {
         appDao.deleteDocumentById(id)
     }
 
-    suspend fun saveChatMessage(role: String, message: String) = withContext(Dispatchers.IO) {
-        appDao.insertChatMessage(ChatMessageEntity(role = role, message = message))
+    fun getChatMessagesForSessionFlow(chatId: Int): Flow<List<ChatMessageEntity>> {
+        return appDao.getChatMessagesForSession(chatId)
+    }
+
+    suspend fun saveChatMessage(role: String, message: String, chatId: Int = 0) = withContext(Dispatchers.IO) {
+        appDao.insertChatMessage(ChatMessageEntity(role = role, message = message, chatId = chatId))
+    }
+
+    suspend fun clearChatMessagesForSession(chatId: Int) = withContext(Dispatchers.IO) {
+        appDao.clearChatMessagesForSession(chatId)
     }
 
     suspend fun clearChat() = withContext(Dispatchers.IO) {
@@ -211,6 +219,7 @@ class AppRepository(private val context: Context) {
 
             val request = GeminiRequest(
                 contents = listOf(GeminiContent(parts = parts)),
+                generationConfig = GeminiGenerationConfig(temperature = 0.4f),
                 systemInstruction = systemContent
             )
 

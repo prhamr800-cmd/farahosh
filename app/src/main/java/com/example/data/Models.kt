@@ -32,6 +32,7 @@ data class DocumentEntity(
 @Entity(tableName = "chat_messages")
 data class ChatMessageEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
+    val chatId: Int = 0, // Group messages by Chat ID/session
     val role: String, // USER, MODEL
     val message: String,
     val timestamp: Long = System.currentTimeMillis()
@@ -80,6 +81,12 @@ interface AppDao {
     // Chat Operations
     @Query("SELECT * FROM chat_messages ORDER BY timestamp ASC")
     fun getAllChatMessages(): Flow<List<ChatMessageEntity>>
+
+    @Query("SELECT * FROM chat_messages WHERE chatId = :chatId ORDER BY timestamp ASC")
+    fun getChatMessagesForSession(chatId: Int): Flow<List<ChatMessageEntity>>
+
+    @Query("DELETE FROM chat_messages WHERE chatId = :chatId")
+    suspend fun clearChatMessagesForSession(chatId: Int)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertChatMessage(message: ChatMessageEntity)

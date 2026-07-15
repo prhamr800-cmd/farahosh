@@ -2,6 +2,11 @@ package com.example.ui
 
 import android.app.Application
 import android.content.Context
+import androidx.credentials.CredentialManager
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.CustomCredential
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
@@ -68,6 +73,57 @@ class FarahooshViewModel(application: Application) : AndroidViewModel(applicatio
     private val _transcriptions = MutableStateFlow<List<TranscriptionEntity>>(emptyList())
     val transcriptions: StateFlow<List<TranscriptionEntity>> = _transcriptions.asStateFlow()
 
+    // --- Multi-Chat Session States ---
+    data class ChatSession(val id: Int, val title: String)
+    private val _chatSessions = MutableStateFlow<List<ChatSession>>(listOf(ChatSession(0, "گفتگوی عمومی 💬")))
+    val chatSessions: StateFlow<List<ChatSession>> = _chatSessions.asStateFlow()
+
+    private val _currentChatId = MutableStateFlow(0)
+    val currentChatId: StateFlow<Int> = _currentChatId.asStateFlow()
+
+    // --- File Attachment States ---
+    data class AttachedFile(val name: String, val type: String, val content: String)
+    private val _attachedFile = MutableStateFlow<AttachedFile?>(null)
+    val attachedFile: StateFlow<AttachedFile?> = _attachedFile.asStateFlow()
+
+    fun attachFile(name: String, type: String, content: String) {
+        _attachedFile.value = AttachedFile(name, type, content)
+        _eventMessage.value = "فایل '$name' با موفقیت ضمیمه شد."
+    }
+
+    fun clearAttachedFile() {
+        _attachedFile.value = null
+    }
+
+    fun createNewChatSession(title: String) {
+        val newId = (System.currentTimeMillis() % 1000000).toInt()
+        val formattedTitle = title.trim().ifEmpty { "گفتگوی جدید" }
+        val newSession = ChatSession(newId, formattedTitle)
+        _chatSessions.value = _chatSessions.value + newSession
+        _currentChatId.value = newId
+        _eventMessage.value = "گفتگوی جدید ایجاد شد."
+    }
+
+    fun deleteChatSession(id: Int) {
+        if (id == 0) {
+            _eventMessage.value = "گفتگوی عمومی قابل حذف نیست."
+            return
+        }
+        viewModelScope.launch {
+            repository.clearChatMessagesForSession(id)
+            _chatSessions.value = _chatSessions.value.filter { it.id != id }
+            if (_currentChatId.value == id) {
+                _currentChatId.value = 0
+            }
+            _eventMessage.value = "گفتگو با موفقیت حذف شد."
+        }
+    }
+
+    fun selectChatId(id: Int) {
+        _currentChatId.value = id
+        _eventMessage.value = "گفتگوی انتخاب شده تغییر یافت."
+    }
+
     // --- Active Document Editing ---
     private val _currentDocument = MutableStateFlow<DocumentEntity?>(null)
     val currentDocument: StateFlow<DocumentEntity?> = _currentDocument.asStateFlow()
@@ -117,8 +173,10 @@ class FarahooshViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         viewModelScope.launch {
-            repository.chatMessagesFlow.collectLatest { msgs ->
-                _chatMessages.value = msgs
+            _currentChatId.collectLatest { activeId ->
+                repository.getChatMessagesForSessionFlow(activeId).collectLatest { msgs ->
+                    _chatMessages.value = msgs
+                }
             }
         }
 
@@ -151,6 +209,49 @@ class FarahooshViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun loginWithGoogle(context: Context) {
+        viewModelScope.launch {
+            try {
+                val credentialManager = CredentialManager.create(context)
+                
+                val googleIdOption = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId("42848364626-rauifhlpin9ev4gmg6av4ir3j77nsu1f.apps.googleusercontent.com")
+                    .build()
+                    
+                val request = GetCredentialRequest.Builder()
+                    .addCredentialOption(googleIdOption)
+                    .build()
+                    
+                val result = credentialManager.getCredential(
+                    context = context,
+                    request = request
+                )
+                
+                val credential = result.credential
+                if (credential is CustomCredential && credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                    val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
+                    val email = googleIdTokenCredential.id
+                    val name = googleIdTokenCredential.displayName ?: googleIdTokenCredential.givenName ?: "کاربر گوگل"
+                    
+                    val user = _userState.value ?: UserEntity()
+                    val updated = user.copy(
+                        email = email,
+                        name = name,
+                        id = "current_user"
+                    )
+                    repository.updateUser(updated)
+                    _eventMessage.value = "ورود مستقیم با گوگل ($email) با موفقیت انجام شد."
+                } else {
+                    _eventMessage.value = "نوع اطلاعات دریافتی معتبر نیست."
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                _eventMessage.value = "خطا در اتصال به حساب گوگل: ${e.localizedMessage ?: "مراحل ناتمام ماند"}"
+            }
+        }
+    }
+
     fun logout() {
         viewModelScope.launch {
             val guest = UserEntity()
@@ -160,7 +261,18 @@ class FarahooshViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     // --- Subscription Purchase Mock ---
+    private val _selectedPlanForPayment = MutableStateFlow<String?>(null)
+    val selectedPlanForPayment: StateFlow<String?> = _selectedPlanForPayment.asStateFlow()
+
+    fun selectPlanForPayment(planName: String?) {
+        _selectedPlanForPayment.value = planName
+    }
+
     fun purchasePlan(planName: String) {
+        _selectedPlanForPayment.value = planName
+    }
+
+    fun completePayment(planName: String) {
         viewModelScope.launch {
             val user = _userState.value ?: return@launch
             val updated = user.copy(
@@ -169,30 +281,66 @@ class FarahooshViewModel(application: Application) : AndroidViewModel(applicatio
                 dailyAiCount = 0 // Reset usage on upgrade
             )
             repository.updateUser(updated)
-            _eventMessage.value = "طرح شما با موفقیت به طرح ${getPlanNameFarsi(planName)} ارتقا یافت!"
+            _selectedPlanForPayment.value = null
+            _eventMessage.value = "پرداخت آنلاین موفقیت‌آمیز بود! طرح ${getPlanNameFarsi(planName)} فعال گردید. 🎉"
             navigateTo(AppScreen.HOME)
         }
     }
 
     // --- AI Chat ---
     fun sendChatMessage(message: String) {
-        if (message.trim().isEmpty()) return
+        val trimmed = message.trim()
+        val file = _attachedFile.value
+        if (trimmed.isEmpty() && file == null) return
+
         viewModelScope.launch {
-            // Save user message
-            repository.saveChatMessage("USER", message)
+            val activeId = _currentChatId.value
+            
+            // Build the user message content. If there's an attached file, include its metadata and content beautifully.
+            val userContent = if (file != null) {
+                "📎 فایل ضمیمه: ${file.name} (${file.type})\nمحتوای فایل:\n${file.content}\n\nتوضیحات کاربر: $trimmed"
+            } else {
+                trimmed
+            }
+
+            // Save user message in the database for the active chat session
+            repository.saveChatMessage("USER", userContent, activeId)
+            clearAttachedFile()
 
             _transcriptionProgress.value = true
-            val systemInstruction = "شما یک دستیار هوش مصنوعی بسیار حرفه‌ای و خلاق به نام فراهوش هستید. پاسخ‌های خود را کاملا به زبان فارسی، محترمانه و دقیق ارائه دهید. پاسخ‌ها باید کاملا کاربردی و متناسب با موضوعات کاری، اسناد، جدول‌ها و ارائه‌ها باشند."
-            
-            val result = repository.generateAiContent(prompt = message, systemInstruction = systemInstruction)
+            val systemInstruction = """
+                شما فراهوش، یک دستیار هوش مصنوعی فوق‌العاده هوشمند، حرفه‌ای و خلاق به زبان فارسی هستید.
+                وقتی کاربر از شما می‌خواهد سندی (شامل Word، Excel، PowerPoint یا PDF) تولید کنید، به جای پاسخ متنی ساده، داده‌ها را به یکی از این فرمت‌های خاص قالب‌بندی کنید تا سیستم ما بتواند آن را به صورت یک فایل زنده و قابل ویرایش در چت پیش‌نمایش دهد:
+                
+                ۱. اگر جدول یا فایل اکسل می‌سازید، آن را با قالب بندی زیر خروجی دهید (خطوط با | جدا شوند و سلول‌ها با : مشخص شوند):
+                ---EXCEL---
+                0,0:عنوان اول|0,1:عنوان دوم
+                1,0:داده یک|1,1:داده دو
+                -----------
+                
+                ۲. اگر اسلاید پاورپویت می‌سازید، اسلایدها را با علامت '---SLIDE---' از هم جدا کنید:
+                ---PPTX---
+                اسلاید ۱: عنوان اسلاید
+                محتوای اسلاید اول در اینجا قرار می‌گیرد.
+                ---SLIDE---
+                اسلاید ۲: عنوان اسلاید دوم
+                توضیحات اسلاید دوم در این مکان است.
+                ----------
+                
+                ۳. اگر یک سند ورد یا متنی زیبا می‌سازید، آن را با فرمت ---DOCX--- شروع و با ---------- تمام کنید.
+                
+                پاسخ‌های خود را با لحنی بسیار دلنشین، فاخر، شیک و دقیق ارسال کنید.
+            """.trimIndent()
+
+            val result = repository.generateAiContent(prompt = userContent, systemInstruction = systemInstruction)
             _transcriptionProgress.value = false
 
             result.fold(
                 onSuccess = { responseText ->
-                    repository.saveChatMessage("MODEL", responseText)
+                    repository.saveChatMessage("MODEL", responseText, activeId)
                 },
                 onFailure = { error ->
-                    repository.saveChatMessage("MODEL", "متأسفانه مشکلی پیش آمد: ${error.message}")
+                    repository.saveChatMessage("MODEL", "متأسفانه مشکلی در ارتباط با سرور فراهوش پیش آمد: ${error.message}", activeId)
                     _eventMessage.value = error.message
                 }
             )
@@ -201,7 +349,9 @@ class FarahooshViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun clearChat() {
         viewModelScope.launch {
-            repository.clearChat()
+            val activeId = _currentChatId.value
+            repository.clearChatMessagesForSession(activeId)
+            _eventMessage.value = "تاریخچه این گفتگو پاکسازی شد."
         }
     }
 
